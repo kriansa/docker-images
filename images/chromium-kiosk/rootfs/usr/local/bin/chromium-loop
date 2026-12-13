@@ -1,0 +1,67 @@
+#!/bin/sh
+# Keep Chromium alive for as long as the compositor is up.
+#
+# labwc starts this as its -S command, so it inherits a session that is already up and needs no
+# wait-for-socket dance. What labwc's -S does NOT do is restart anything: it runs the command once
+# and lets it die. Without this loop a crashed browser leaves the stream showing an empty desktop
+# while every unit still reads green, which on an unattended wall display is the worst shape of
+# failure there is.
+#
+# The backoff is the point. A profile that cannot be opened at all fails in milliseconds, and a bare
+# `while true` would turn that into a busy loop pinning a core on a host that has other work to do.
+set -u
+
+PROFILE=/data/chromium
+backoff=1
+
+while true; do
+  started=$(date +%s)
+
+  # Chromium marks a profile as in use with three files naming the host and process that own it,
+  # and a browser that was killed never removes them. In a container that is a trap: after a
+  # restart the recorded process number can belong to some other live process, so Chromium decides
+  # another copy of itself still owns the profile and stops at a dialog asking what to do — which
+  # nobody can answer on a wall display. This loop is the only thing that ever starts the browser,
+  # so whenever it gets here no other copy can be running, and the files can only be stale.
+  rm -f "$PROFILE/SingletonLock" "$PROFILE/SingletonSocket" "$PROFILE/SingletonCookie"
+
+  # Rebuilt on every start so it always matches the current environment. If it cannot be built the
+  # browser still starts, just without automatic recovery: a kiosk without it is better than none.
+  extension=$(build-kiosk-extension) || extension=
+
+  # --ozone-platform=wayland: labwc also exports DISPLAY for its Xwayland, and a browser that picked
+  #   X11 would render through that translation layer instead of talking to the compositor.
+  # --hide-crash-restore-bubble: after every kill or crash Chromium otherwise offers to restore the
+  #   previous pages, a prompt that would sit on the wall forever.
+  # --password-store=basic: there is no keyring service in this container, and probing for one
+  #   costs a delay at every start for nothing.
+  # --autoplay-policy: camera tiles must start playing with nobody there to click on them.
+  # --enable-logging/--log-level=0: without them Chromium writes only its own errors, and the
+  #   recovery extension's "reloading because ..." lines never reach the container log. The cost
+  #   is that the page's own console messages land there too.
+  # KIOSK_BROWSER_FLAGS is deliberately unquoted so that it splits into separate flags.
+  # shellcheck disable=SC2086
+  chromium-browser \
+    --kiosk \
+    --ozone-platform=wayland \
+    --user-data-dir="$PROFILE" \
+    --no-first-run \
+    --no-default-browser-check \
+    --hide-crash-restore-bubble \
+    --password-store=basic \
+    --autoplay-policy=no-user-gesture-required \
+    --enable-logging=stderr \
+    --log-level=0 \
+    ${extension:+--load-extension="$extension"} \
+    ${KIOSK_BROWSER_FLAGS:-} \
+    "${STREAM_HOME_URL:-about:blank}" || true
+
+  if [ $(( $(date +%s) - started )) -ge 30 ]; then
+    backoff=1
+  elif [ "$backoff" -lt 30 ]; then
+    backoff=$(( backoff * 2 ))
+  fi
+
+  echo "chromium-loop: exited, restarting in ${backoff}s" >&2
+  sleep "$backoff"
+done

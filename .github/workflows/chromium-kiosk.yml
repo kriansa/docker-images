@@ -1,0 +1,16 @@
+---
+name: Build chromium-kiosk image
+
+on:
+  push:
+    paths:
+      - .github/workflows/chromium-kiosk.yml
+      - images/chromium-kiosk/**
+    branches:
+      - main
+
+jobs:
+  build-main-image:
+    uses: ./.github/workflows/build.yml
+    with:
+      image_path: chromium-kiosk

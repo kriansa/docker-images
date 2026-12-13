@@ -1,0 +1,23 @@
+#!/bin/sh
+# Set the virtual screen to the deployment's size and rotation.
+#
+# Run twice on purpose: once when the compositor comes up, before Sunshine starts — Sunshine sizes
+# its capture from the screen it finds then — and again at every stream start from stream-prep,
+# so nothing a client asks for can leave the screen in another shape.
+#
+# KIOSK_OUTPUT_MODE is the size of the STREAM. With a 90 or 270 rotation the page itself sees that
+# size with width and height swapped: 1280x720 rotated becomes a 720x1280 portrait page, sent to
+# clients already turned, so a monitor mounted on its side shows it upright without any work on the
+# client.
+#
+# Best-effort, like everything stream-prep does: a prep command that fails aborts the whole stream,
+# and a wrong shape is a cosmetic problem, not a reason to show nothing.
+set -u
+
+mode=${KIOSK_OUTPUT_MODE:-1280x720@60Hz}
+transform=${KIOSK_OUTPUT_TRANSFORM:-normal}
+
+wlr-randr --output HEADLESS-1 --custom-mode "$mode" --transform "$transform" \
+  || echo "apply-output: could not set $mode rotated $transform, leaving the screen as it is" >&2
+
+exit 0

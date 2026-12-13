@@ -1,0 +1,2 @@
+if { /usr/local/bin/wait-for-output }
+/usr/local/bin/drop-privs /usr/local/bin/apply-output

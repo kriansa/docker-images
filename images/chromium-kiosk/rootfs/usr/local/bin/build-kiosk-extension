@@ -1,0 +1,62 @@
+#!/bin/sh
+# Assemble the page-recovery extension for this start, and print the directory it was built in.
+#
+# The extension's code is fixed in the image, but what it reacts to belongs to the deployment, so it
+# is built fresh from the environment every time the browser starts. The health check becomes one
+# of the extension's own files rather than a string it evaluates: Chromium does not let extensions
+# run code from strings, and a file also cannot be blocked by the page's security policy.
+#
+# Built under XDG_RUNTIME_DIR, a tmpfs, so a check removed from the deployment cannot outlive it.
+# The path must stay fixed: Chromium derives an unpacked extension's identity from its location, and
+# a new identity would start its saved state over.
+set -eu
+
+src=/usr/share/kiosk/extension
+ext="${XDG_RUNTIME_DIR}/kiosk-extension"
+statuses=${KIOSK_RELOAD_ON_STATUS-4xx 5xx}
+check=${KIOSK_HEALTH_CHECK_FILE:-}
+interval=${KIOSK_HEALTH_CHECK_SECONDS:-60}
+
+rm -rf "$ext"
+cp -r "$src" "$ext"
+
+if [ -n "$check" ] && [ ! -r "$check" ]; then
+  echo "build-kiosk-extension: KIOSK_HEALTH_CHECK_FILE=$check cannot be read. No health check." >&2
+  check=
+fi
+
+case "$interval" in
+  ''|*[!0-9]*)
+    echo "build-kiosk-extension: KIOSK_HEALTH_CHECK_SECONDS must be a whole number, got '$interval'. No health check." >&2
+    check=
+    ;;
+esac
+
+# Chromium's timers for extensions fire no more often than every 30 seconds; asking for less would
+# silently run slower than configured.
+if [ -n "$check" ] && [ "$interval" -lt 30 ]; then
+  echo "build-kiosk-extension: KIOSK_HEALTH_CHECK_SECONDS=$interval is below Chromium's minimum; using 30." >&2
+  interval=30
+fi
+
+if [ -n "$check" ]; then
+  # The deployment's file is the body of an async function. Errors are caught and handed back as
+  # a value, so the extension can tell "the check failed" apart from "the page is stuck".
+  {
+    echo "(async () => {"
+    cat "$check"
+    echo
+    echo "})().catch((e) => ({ error: String(e) }));"
+  } > "$ext/check.js"
+fi
+
+# jq rather than a heredoc so that no value can break the JSON, whatever it contains.
+jq -n \
+  --arg statuses "$statuses" \
+  --argjson healthCheck "$([ -n "$check" ] && echo true || echo false)" \
+  --argjson interval "$interval" \
+  '{reloadOnStatus: ($statuses | split(" ") | map(select(. != ""))),
+    healthCheck: $healthCheck,
+    healthCheckSeconds: $interval}' > "$ext/config.json"
+
+echo "$ext"
