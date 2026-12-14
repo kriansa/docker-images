@@ -1,6 +1,6 @@
-FROM docker.io/library/alpine:3.24.3
+FROM docker.io/library/alpine:3.25.0
 
-ARG MSMTP_VERSION=1.8.32-r1
+ARG MSMTP_VERSION=1.8.34-r0
 RUN addgroup -Sg 900 msmtp && adduser -SDHu 900 -G msmtp msmtp && \
   apk add --no-cache libcap dumb-init "msmtp=$MSMTP_VERSION" && \
   setcap cap_net_bind_service=+ep /usr/bin/msmtpd && apk del libcap
