@@ -41,14 +41,14 @@ HEADER = """\
 # TYPE backup_server_directory_present gauge
 # HELP backup_server_last_activity_timestamp_seconds When the user's backup directory last changed.
 # TYPE backup_server_last_activity_timestamp_seconds gauge
-# HELP backup_server_last_backup_timestamp_seconds Newest file matching the user's backup marker; 0 when none matches yet.
+# HELP backup_server_last_backup_timestamp_seconds Newest backup marker file; 0 if none yet.
 # TYPE backup_server_last_backup_timestamp_seconds gauge
 # HELP backup_server_max_age_seconds How old the user's last backup may get before it is a problem.
 # TYPE backup_server_max_age_seconds gauge
 """
 
-# user -> (directory mtime when last listed, newest marker mtime found then). Listing a directory can
-# mean reading tens of thousands of names over NFS, and a new marker file always changes the
+# user -> (directory mtime when last listed, newest marker mtime found then). Listing a directory
+# can mean reading tens of thousands of names over NFS, and a new marker file always changes the
 # directory's own time, so a directory is only listed again once that time has moved.
 _cache = {}
 
@@ -60,7 +60,8 @@ def read_users():
             fields = line.split()
             if not fields or fields[0].startswith("#"):
                 continue
-            name, uid, protocol, max_age, marker = fields[0], int(fields[1]), fields[2], int(fields[3]), fields[4]
+            name, uid, protocol, max_age, marker = fields[:5]
+            uid, max_age = int(uid), int(max_age)
             if marker == "-":
                 marker = DEFAULT_MARKERS.get(protocol)
             users.append((name, uid, max_age, marker))
@@ -81,7 +82,9 @@ def newest_marker(path, uid, pattern):
             newest = 0.0
             with os.scandir(path) as entries:
                 for entry in entries:
-                    if fnmatch.fnmatchcase(entry.name, pattern) and entry.is_file(follow_symlinks=False):
+                    if not fnmatch.fnmatchcase(entry.name, pattern):
+                        continue
+                    if entry.is_file(follow_symlinks=False):
                         newest = max(newest, entry.stat(follow_symlinks=False).st_mtime)
             os.write(write_end, repr(newest).encode())
             status = 0
@@ -148,8 +151,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
-    # Being stopped is the normal way this ends. Without a handler Python dies from the signal, which
-    # systemd records as a failure.
+    # Being stopped is the normal way this ends. Without a handler Python dies from the signal,
+    # which systemd records as a failure.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     # One request at a time on purpose: reading a directory forks a child that changes user, and
     # forking is only safe while this process has no other threads.

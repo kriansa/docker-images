@@ -29,9 +29,9 @@ fail() {
   exit 1
 }
 
-# Runs a command as the given user, with no other group memberships. Creating a user's directory this
-# way is what makes it belong to that user from the start: container root counts as nobody on the
-# NAS, so it could neither create the directory nor hand it over afterwards.
+# Runs a command as the given user, with no other group memberships. Creating a user's directory
+# this way is what makes it belong to that user from the start: container root counts as nobody on
+# the NAS, so it could neither create the directory nor hand it over afterwards.
 as_user() {
   _uid=$1
   shift
@@ -43,9 +43,9 @@ install_host_keys() {
     src="$HOST_KEYS_DIR/ssh_host_${type}_key"
     dest="/etc/ssh/ssh_host_${type}_key"
     test -s "$src" || fail "missing host key $src"
-    # sshd refuses a private key anyone else can read, and the mounted copy is world-readable. Copied
-    # line by line because a templated key can arrive without its final newline, and OpenSSH rejects
-    # a key file that does not end in one.
+    # sshd refuses a private key anyone else can read, and the mounted copy is world-readable.
+    # Copied line by line because a templated key can arrive without its final newline, and OpenSSH
+    # rejects a key file that does not end in one.
     (umask 077 && awk 1 "$src" > "$dest")
     ssh-keygen -y -f "$dest" > "$dest.pub" || fail "host key $src is not a valid private key"
   done
@@ -134,7 +134,9 @@ main() {
     case "$seen_uids" in *" $uid "*) fail "$name: uid $uid is used twice" ;; esac
     case "$protocol" in borg|sftp) ;; *) fail "$name: unknown protocol '$protocol'" ;; esac
     case "$max_age" in ''|*[!0-9]*) fail "$name: max age '$max_age' is not a number" ;; esac
-    case "$marker" in ''|*/*) fail "$name: backup marker '$marker' must be '-' or a file name pattern" ;; esac
+    case "$marker" in
+      ''|*/*) fail "$name: backup marker '$marker' must be '-' or a file name pattern" ;;
+    esac
     [ -n "$key_type" ] && [ -n "$key" ] || fail "$name: missing public key"
     [ -z "$extra" ] || fail "$name: unexpected text after the key"
     if getent passwd "$uid" | grep -qv "^$name:"; then

@@ -2,8 +2,8 @@
 # protocol, chosen per user in the generated file included at the bottom. Everything else a normal
 # SSH server offers is off.
 
-# Installed at start from the mounted keys (see backup-server-sshd), so a rebuilt container keeps the
-# identity clients have already trusted.
+# Installed at start from the mounted keys (see backup-server-sshd), so a rebuilt container keeps
+# the identity clients have already trusted.
 HostKey /etc/ssh/ssh_host_ed25519_key
 HostKey /etc/ssh/ssh_host_ecdsa_key
 HostKey /etc/ssh/ssh_host_rsa_key
@@ -46,5 +46,6 @@ UseDNS no
 
 Subsystem sftp internal-sftp
 
-# Generated at start from the users file: AllowUsers, and one block per user that fixes what it may run.
+# Generated at start from the users file: AllowUsers, and one block per user that fixes what it may
+# run.
 Include /etc/ssh/sshd_config.d/*.conf
