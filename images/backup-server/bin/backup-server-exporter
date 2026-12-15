@@ -1,17 +1,29 @@
 #!/usr/bin/env python3
 """
-Publishes, for each backup user, when their backups last changed, in Prometheus' text format.
+Publishes, for each backup user, when their backups last ran and how old that may get, in
+Prometheus' text format.
 
-"Last changed" is the modification time of the user's own directory on the share. It moves every time
-a file is added to or removed from it, which is what both kinds of client do on each run: borg
-replaces its index files when it commits, and Duplicati uploads new volumes. Reading it needs no
-access to the directory's contents, only to the share's top level.
+Two different times are published, because they answer different questions:
 
-The users file is the same one the sshd container reads; only each line's name and maximum age are
-used here. The maximum age is published as well, so that an alert can compare the two without
-knowing anything about the users.
+- Last activity: the modification time of the user's directory on the share. It moves whenever an
+  entry is added to or removed from it. That includes every borg session, since borg creates and
+  removes its lock files there even for a `list` or a run that fails, so it only says the client
+  reached its storage.
+
+- Last backup: the newest file matching the user's backup marker, a pattern for files that only a
+  completed backup writes. For borg that is `index.*`, rewritten each time a change is committed.
+  For other clients it has to be named per user (Duplicati writes one `duplicati-*.dlist.zip` per
+  finished backup).
+
+Reading the last backup means listing the user's directory, which only that user may do. So this
+runs as container root, and for each user starts a child process that becomes that user before
+listing. The container is expected to map the users' ids onto the host unchanged and to mount the
+share read-only.
+
+The users file is the same one the sshd container reads.
 """
 
+import fnmatch
 import http.server
 import os
 import signal
@@ -21,14 +33,24 @@ USERS_FILE = os.environ.get("USERS_FILE", "/etc/backup-server/users.conf")
 DATA_DIR = os.environ.get("DATA_DIR", "/mnt/backups")
 PORT = int(os.environ.get("EXPORTER_PORT", "9100"))
 
+# The marker used when a user's line says "-".
+DEFAULT_MARKERS = {"borg": "index.*", "sftp": None}
+
 HEADER = """\
 # HELP backup_server_directory_present Whether the user's backup directory exists on the share.
 # TYPE backup_server_directory_present gauge
-# HELP backup_server_last_write_timestamp_seconds When the user's backup directory last changed.
-# TYPE backup_server_last_write_timestamp_seconds gauge
-# HELP backup_server_max_age_seconds How old the user's last write may get before it is a problem.
+# HELP backup_server_last_activity_timestamp_seconds When the user's backup directory last changed.
+# TYPE backup_server_last_activity_timestamp_seconds gauge
+# HELP backup_server_last_backup_timestamp_seconds Newest file matching the user's backup marker; 0 when none matches yet.
+# TYPE backup_server_last_backup_timestamp_seconds gauge
+# HELP backup_server_max_age_seconds How old the user's last backup may get before it is a problem.
 # TYPE backup_server_max_age_seconds gauge
 """
+
+# user -> (directory mtime when last listed, newest marker mtime found then). Listing a directory can
+# mean reading tens of thousands of names over NFS, and a new marker file always changes the
+# directory's own time, so a directory is only listed again once that time has moved.
+_cache = {}
 
 
 def read_users():
@@ -38,24 +60,67 @@ def read_users():
             fields = line.split()
             if not fields or fields[0].startswith("#"):
                 continue
-            users.append((fields[0], int(fields[3])))
+            name, uid, protocol, max_age, marker = fields[0], int(fields[1]), fields[2], int(fields[3]), fields[4]
+            if marker == "-":
+                marker = DEFAULT_MARKERS.get(protocol)
+            users.append((name, uid, max_age, marker))
     return users
+
+
+def newest_marker(path, uid, pattern):
+    """The newest mtime among files in `path` matching `pattern`, read as `uid`; 0 if none match."""
+    read_end, write_end = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        status = 1
+        try:
+            os.close(read_end)
+            os.setgroups([])
+            os.setgid(uid)
+            os.setuid(uid)
+            newest = 0.0
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    if fnmatch.fnmatchcase(entry.name, pattern) and entry.is_file(follow_symlinks=False):
+                        newest = max(newest, entry.stat(follow_symlinks=False).st_mtime)
+            os.write(write_end, repr(newest).encode())
+            status = 0
+        except BaseException as error:  # pylint: disable=broad-except
+            os.write(write_end, f"error: {error}".encode())
+        finally:
+            os._exit(status)
+
+    os.close(write_end)
+    with os.fdopen(read_end, "rb") as pipe:
+        output = pipe.read().decode()
+    _, status = os.waitpid(pid, 0)
+    if status != 0:
+        raise OSError(f"reading {path} as uid {uid} failed: {output}")
+    return float(output)
 
 
 def render():
     lines = [HEADER]
-    for name, max_age in read_users():
+    for name, uid, max_age, marker in read_users():
         label = f'{{user="{name}"}}'
+        path = os.path.join(DATA_DIR, name)
         lines.append(f"backup_server_max_age_seconds{label} {max_age}\n")
         try:
-            mtime = os.stat(os.path.join(DATA_DIR, name)).st_mtime
+            activity = os.stat(path).st_mtime
         except FileNotFoundError:
             lines.append(f"backup_server_directory_present{label} 0\n")
             continue
         # Any other error (the share being unreachable, most likely) fails the whole scrape, so it
         # shows up as the target being down instead of as a backup that went missing.
         lines.append(f"backup_server_directory_present{label} 1\n")
-        lines.append(f"backup_server_last_write_timestamp_seconds{label} {mtime:.3f}\n")
+        lines.append(f"backup_server_last_activity_timestamp_seconds{label} {activity:.3f}\n")
+
+        if marker is None:
+            continue
+        cached = _cache.get(name)
+        if cached is None or cached[0] != (activity, marker):
+            _cache[name] = ((activity, marker), newest_marker(path, uid, marker))
+        lines.append(f"backup_server_last_backup_timestamp_seconds{label} {_cache[name][1]:.3f}\n")
     return "".join(lines)
 
 
@@ -86,7 +151,9 @@ def main():
     # Being stopped is the normal way this ends. Without a handler Python dies from the signal, which
     # systemd records as a failure.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    server = http.server.ThreadingHTTPServer(("", PORT), Handler)
+    # One request at a time on purpose: reading a directory forks a child that changes user, and
+    # forking is only safe while this process has no other threads.
+    server = http.server.HTTPServer(("", PORT), Handler)
     server.serve_forever()
 
 

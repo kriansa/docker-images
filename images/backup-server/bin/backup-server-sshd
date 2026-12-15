@@ -4,7 +4,10 @@
 #
 # The users file has one line per user, blank lines and #-comments ignored:
 #
-#   <name> <uid> <borg|sftp> <max age in seconds> <key type> <key>
+#   <name> <uid> <borg|sftp> <max age in seconds> <backup marker> <key type> <key>
+#
+# The max age and backup marker are only read by the metrics exporter; "-" as the marker means the
+# default for the protocol.
 #
 # Every account is created fresh on each start, because the container's own filesystem is thrown
 # away between runs. Only the data under /mnt/backups persists, and this script never deletes any of
@@ -121,7 +124,7 @@ main() {
   names=""
   seen_uids=" "
 
-  while read -r name uid protocol max_age key_type key extra; do
+  while read -r name uid protocol max_age marker key_type key extra; do
     case "$name" in ''|'#'*) continue ;; esac
 
     echo "$name" | grep -Eq '^[a-z][a-z0-9-]{0,31}$' || fail "invalid user name '$name'"
@@ -131,6 +134,7 @@ main() {
     case "$seen_uids" in *" $uid "*) fail "$name: uid $uid is used twice" ;; esac
     case "$protocol" in borg|sftp) ;; *) fail "$name: unknown protocol '$protocol'" ;; esac
     case "$max_age" in ''|*[!0-9]*) fail "$name: max age '$max_age' is not a number" ;; esac
+    case "$marker" in ''|*/*) fail "$name: backup marker '$marker' must be '-' or a file name pattern" ;; esac
     [ -n "$key_type" ] && [ -n "$key" ] || fail "$name: missing public key"
     [ -z "$extra" ] || fail "$name: unexpected text after the key"
     if getent passwd "$uid" | grep -qv "^$name:"; then
