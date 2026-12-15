@@ -24,6 +24,10 @@ log() {
   echo "backup-server-vpn: $*" >&2
 }
 
+# Being stopped is the normal way this ends, so it exits cleanly rather than dying from the signal,
+# which systemd would record as a failure. The tunnel disappears with the container's namespace.
+trap 'log "stopping"; exit 0' TERM INT
+
 setup() {
   ip link del "$IFACE" 2>/dev/null || true
   ip link add "$IFACE" type wireguard

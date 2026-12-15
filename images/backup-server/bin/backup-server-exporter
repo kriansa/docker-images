@@ -14,6 +14,7 @@ knowing anything about the users.
 
 import http.server
 import os
+import signal
 import sys
 
 USERS_FILE = os.environ.get("USERS_FILE", "/etc/backup-server/users.conf")
@@ -82,6 +83,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
+    # Being stopped is the normal way this ends. Without a handler Python dies from the signal, which
+    # systemd records as a failure.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     server = http.server.ThreadingHTTPServer(("", PORT), Handler)
     server.serve_forever()
 
