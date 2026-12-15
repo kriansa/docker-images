@@ -1,0 +1,50 @@
+# The people logging in here are backup clients, not operators: each one may only run its own backup
+# protocol, chosen per user in the generated file included at the bottom. Everything else a normal
+# SSH server offers is off.
+
+# Installed at start from the mounted keys (see backup-server-sshd), so a rebuilt container keeps the
+# identity clients have already trusted.
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_ecdsa_key
+HostKey /etc/ssh/ssh_host_rsa_key
+
+# Keys live outside the home directories and belong to root, so a user cannot add keys of their own.
+AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+HostbasedAuthentication no
+PermitEmptyPasswords no
+PermitRootLogin no
+
+# No shell, terminal, tunnels or forwarded connections for anyone. Anything not matched by a user
+# block below is sent to nologin rather than given a shell.
+DisableForwarding yes
+PermitTunnel no
+PermitTTY no
+PermitUserEnvironment no
+PermitUserRC no
+ForceCommand /sbin/nologin
+
+# Backups are already compressed and encrypted by the clients; compressing again only costs CPU.
+Compression no
+
+# Drops connections whose client has vanished, so an interrupted backup does not keep its repository
+# locked on this side for long.
+ClientAliveInterval 120
+ClientAliveCountMax 3
+
+# Borg removes a lock left behind by an interrupted backup only when the lock was taken on the same
+# host, which it recognises by hostname and network card. Both change every time a container is
+# recreated, so without a fixed id here every interruption would leave a lock that blocks all later
+# backups until someone breaks it by hand.
+SetEnv BORG_HOST_ID=backup-server
+
+PrintMotd no
+UseDNS no
+
+Subsystem sftp internal-sftp
+
+# Generated at start from the users file: AllowUsers, and one block per user that fixes what it may run.
+Include /etc/ssh/sshd_config.d/*.conf

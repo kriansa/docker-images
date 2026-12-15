@@ -1,0 +1,16 @@
+---
+name: Build backup-server image
+
+on:
+  push:
+    paths:
+      - .github/workflows/backup-server.yml
+      - images/backup-server/**
+    branches:
+      - main
+
+jobs:
+  build-main-image:
+    uses: ./.github/workflows/build.yml
+    with:
+      image_path: backup-server

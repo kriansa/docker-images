@@ -1,0 +1,157 @@
+#!/bin/sh
+#
+# Turns the users file into backup accounts and starts sshd.
+#
+# The users file has one line per user, blank lines and #-comments ignored:
+#
+#   <name> <uid> <borg|sftp> <max age in seconds> <key type> <key>
+#
+# Every account is created fresh on each start, because the container's own filesystem is thrown
+# away between runs. Only the data under /mnt/backups persists, and this script never deletes any of
+# it: removing a user here only takes away its login.
+
+set -eu
+
+USERS_FILE=${USERS_FILE:-/etc/backup-server/users.conf}
+HOST_KEYS_DIR=${HOST_KEYS_DIR:-/etc/backup-server/host-keys}
+DATA_DIR=${DATA_DIR:-/mnt/backups}
+# Users are only ever given ids in this range, because it is the range the container maps 1:1 onto
+# the host's ids. Outside it, files would land on the NAS under ids nobody else knows about.
+UID_MIN=${UID_MIN:-1001}
+UID_MAX=${UID_MAX:-1999}
+GENERATED_CONFIG=/etc/ssh/sshd_config.d/50-users.conf
+
+fail() {
+  echo "backup-server: $*" >&2
+  exit 1
+}
+
+# Runs a command as the given user, with no other group memberships. Creating a user's directory this
+# way is what makes it belong to that user from the start: container root counts as nobody on the
+# NAS, so it could neither create the directory nor hand it over afterwards.
+as_user() {
+  _uid=$1
+  shift
+  setpriv --reuid="$_uid" --regid="$_uid" --clear-groups "$@"
+}
+
+install_host_keys() {
+  for type in ed25519 ecdsa rsa; do
+    src="$HOST_KEYS_DIR/ssh_host_${type}_key"
+    dest="/etc/ssh/ssh_host_${type}_key"
+    test -s "$src" || fail "missing host key $src"
+    # sshd refuses a private key anyone else can read, and the mounted copy is world-readable. Copied
+    # line by line because a templated key can arrive without its final newline, and OpenSSH rejects
+    # a key file that does not end in one.
+    (umask 077 && awk 1 "$src" > "$dest")
+    ssh-keygen -y -f "$dest" > "$dest.pub" || fail "host key $src is not a valid private key"
+  done
+}
+
+# If the share is not mounted, /mnt/backups would be an empty directory inside the container and the
+# first backup would quietly fill the container's own disk instead of the NAS.
+check_data_dir() {
+  fstype=$(stat -f -c %T "$DATA_DIR" 2>/dev/null) || fail "$DATA_DIR is not reachable"
+  case "$fstype" in
+    nfs*) ;;
+    *) fail "$DATA_DIR is $fstype, not the NFS share; refusing to start" ;;
+  esac
+}
+
+# Creates the user's directory on the NAS, or checks that the one already there is theirs. Anyone
+# with access to the share can create entries at its top level, so a directory carrying this user's
+# name might have been made by someone else; serving it would hand that person this user's backups.
+prepare_data_dir() {
+  name=$1 uid=$2
+  dir="$DATA_DIR/$name"
+
+  if [ -e "$dir" ]; then
+    owner=$(stat -c %u "$dir")
+    [ "$owner" = "$uid" ] || fail "$dir belongs to uid $owner, not $name ($uid); refusing to start"
+    return
+  fi
+
+  as_user "$uid" mkdir -m 0700 "$dir"
+  # The NAS gives a new directory the group of the one it sits in (root), not the creator's.
+  as_user "$uid" chgrp "$uid" "$dir"
+  echo "backup-server: created $dir for $name"
+}
+
+add_account() {
+  name=$1 uid=$2 protocol=$3 key_type=$4 key=$5
+
+  # borg serve is started through the user's shell, so borg users need a real one. SFTP is handled
+  # inside sshd and never starts a shell, so those users get none at all.
+  case "$protocol" in
+    borg) shell=/bin/sh ;;
+    sftp) shell=/sbin/nologin ;;
+  esac
+
+  if ! grep -q "^$name:" /etc/passwd; then
+    echo "$name:x:$uid:" >> /etc/group
+    echo "$name:x:$uid:$uid::/home/$name:$shell" >> /etc/passwd
+    # "*" rather than "!": this sshd does not use PAM, and treats "!" as a locked account that may
+    # not log in at all, even with a valid key.
+    echo "$name:*:::::::" >> /etc/shadow
+  fi
+
+  mkdir -p "/home/$name"
+  chown "$uid:$uid" "/home/$name"
+  chmod 0700 "/home/$name"
+  ln -sfn "$DATA_DIR/$name" "/home/$name/backups"
+  chown -h "$uid:$uid" "/home/$name/backups"
+
+  echo "$key_type $key" > "/etc/ssh/authorized_keys/$name"
+  chmod 0644 "/etc/ssh/authorized_keys/$name"
+
+  case "$protocol" in
+    borg) command="borg serve --restrict-to-repository $DATA_DIR/$name" ;;
+    sftp) command="internal-sftp" ;;
+  esac
+  printf 'Match User %s\n  ForceCommand %s\n\n' "$name" "$command" >> "$GENERATED_CONFIG.tmp"
+}
+
+main() {
+  test -f "$USERS_FILE" || fail "missing users file $USERS_FILE"
+
+  install_host_keys
+  check_data_dir
+
+  : > "$GENERATED_CONFIG.tmp"
+  names=""
+  seen_uids=" "
+
+  while read -r name uid protocol max_age key_type key extra; do
+    case "$name" in ''|'#'*) continue ;; esac
+
+    echo "$name" | grep -Eq '^[a-z][a-z0-9-]{0,31}$' || fail "invalid user name '$name'"
+    case "$uid" in ''|*[!0-9]*) fail "$name: uid '$uid' is not a number" ;; esac
+    [ "$uid" -ge "$UID_MIN" ] && [ "$uid" -le "$UID_MAX" ] || \
+      fail "$name: uid $uid is outside $UID_MIN-$UID_MAX"
+    case "$seen_uids" in *" $uid "*) fail "$name: uid $uid is used twice" ;; esac
+    case "$protocol" in borg|sftp) ;; *) fail "$name: unknown protocol '$protocol'" ;; esac
+    case "$max_age" in ''|*[!0-9]*) fail "$name: max age '$max_age' is not a number" ;; esac
+    [ -n "$key_type" ] && [ -n "$key" ] || fail "$name: missing public key"
+    [ -z "$extra" ] || fail "$name: unexpected text after the key"
+    if getent passwd "$uid" | grep -qv "^$name:"; then
+      fail "$name: uid $uid is already taken inside the image"
+    fi
+
+    prepare_data_dir "$name" "$uid"
+    add_account "$name" "$uid" "$protocol" "$key_type" "$key"
+
+    names="$names $name"
+    seen_uids="$seen_uids$uid "
+  done < "$USERS_FILE"
+
+  [ -n "$names" ] || fail "no users in $USERS_FILE"
+
+  { echo "AllowUsers$names"; echo; cat "$GENERATED_CONFIG.tmp"; } > "$GENERATED_CONFIG"
+  rm -f "$GENERATED_CONFIG.tmp"
+
+  /usr/sbin/sshd -t
+  echo "backup-server: serving$names"
+  exec /usr/sbin/sshd -D -e
+}
+
+main "$@"

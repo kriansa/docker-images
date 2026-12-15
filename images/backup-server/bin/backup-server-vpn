@@ -1,0 +1,69 @@
+#!/bin/sh
+#
+# Brings up the WireGuard tunnel that remote backup clients reach this server through, then keeps
+# its endpoint's DNS name fresh for as long as the container runs.
+#
+# The tunnel lives only in this container's network namespace, which the sshd container shares. The
+# host running it never joins the VPN, so the people on the other end can reach sshd and nothing
+# else.
+#
+# Needs NET_ADMIN, the wireguard module loaded on the host, and:
+#   VPN_ADDRESS  this server's address inside the VPN
+#   VPN_GATEWAY  the VPN server's address inside the VPN
+#   /etc/backup-server/vpn.conf in `wg setconf` format (no Address line)
+
+set -eu
+
+CONF=${VPN_CONF:-/etc/backup-server/vpn.conf}
+IFACE=vpn
+TABLE=200
+VPN_ADDRESS=${VPN_ADDRESS:?VPN_ADDRESS is not set}
+VPN_GATEWAY=${VPN_GATEWAY:?VPN_GATEWAY is not set}
+
+log() {
+  echo "backup-server-vpn: $*" >&2
+}
+
+setup() {
+  ip link del "$IFACE" 2>/dev/null || true
+  ip link add "$IFACE" type wireguard
+
+  # Resolving the endpoint's name can fail while the network is still coming up; keep trying rather
+  # than exiting, since sshd stays down for as long as this container is down.
+  until wg setconf "$IFACE" "$CONF"; do
+    log "could not apply $CONF, retrying in 10s"
+    sleep 10
+  done
+
+  ip address add "$VPN_ADDRESS/32" dev "$IFACE"
+  ip link set "$IFACE" up
+  ip route replace "$VPN_GATEWAY/32" dev "$IFACE"
+
+  # Remote clients' addresses are not routed here, so a reply to them would leave through the
+  # container's ordinary network and be dropped. Anything sent from the VPN address goes back into
+  # the tunnel instead, whoever it is for.
+  ip rule del from "$VPN_ADDRESS" table "$TABLE" 2>/dev/null || true
+  ip rule add from "$VPN_ADDRESS" table "$TABLE" priority 32765
+  ip route replace default dev "$IFACE" table "$TABLE"
+
+  log "tunnel up as $VPN_ADDRESS"
+}
+
+# WireGuard resolves the endpoint's name once and then keeps using that address. If the VPN server's
+# address changes, the tunnel would stay dead until restarted. When no handshake has happened for a
+# minute, set the endpoint again, which resolves the name anew.
+keep_endpoint_fresh() {
+  peer=$(wg show "$IFACE" peers)
+  endpoint=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$CONF")
+  [ -n "$endpoint" ] || { log "no Endpoint in $CONF"; exit 1; }
+
+  while sleep 30; do
+    last=$(wg show "$IFACE" latest-handshakes | awk '{print $2}')
+    if [ $(( $(date +%s) - ${last:-0} )) -ge 60 ]; then
+      wg set "$IFACE" peer "$peer" endpoint "$endpoint" || log "could not resolve $endpoint"
+    fi
+  done
+}
+
+setup
+keep_endpoint_fresh
