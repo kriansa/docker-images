@@ -16,6 +16,8 @@ ext="${XDG_RUNTIME_DIR}/kiosk-extension"
 statuses=${KIOSK_RELOAD_ON_STATUS-4xx 5xx}
 check=${KIOSK_HEALTH_CHECK_FILE:-}
 interval=${KIOSK_HEALTH_CHECK_SECONDS:-60}
+# Where the health check's "home" answer sends the browser: the same page chromium-loop opens.
+home=${STREAM_HOME_URL:-about:blank}
 
 rm -rf "$ext"
 cp -r "$src" "$ext"
@@ -55,8 +57,10 @@ jq -n \
   --arg statuses "$statuses" \
   --argjson healthCheck "$([ -n "$check" ] && echo true || echo false)" \
   --argjson interval "$interval" \
+  --arg home "$home" \
   '{reloadOnStatus: ($statuses | split(" ") | map(select(. != ""))),
     healthCheck: $healthCheck,
-    healthCheckSeconds: $interval}' > "$ext/config.json"
+    healthCheckSeconds: $interval,
+    homeUrl: $home}' > "$ext/config.json"
 
 echo "$ext"

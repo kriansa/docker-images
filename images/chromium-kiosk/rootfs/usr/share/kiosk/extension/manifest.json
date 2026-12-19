@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Kiosk page recovery",
   "version": "1",
-  "description": "Reloads the kiosk page when it fails to load or when the deployment's health check says it is stuck.",
+  "description": "Reloads the kiosk page when it fails to load or when the deployment's health check says it is stuck, or returns to the start page when the check asks for that instead.",
   "background": { "service_worker": "background.js" },
   "permissions": ["alarms", "scripting", "storage", "webNavigation"],
   "host_permissions": ["<all_urls>"],

@@ -55,8 +55,12 @@ loaded at every start, reloads the page in two situations:
   runs among the page's own scripts and can keep state between runs on `window`, which a reload
   clears. A page gets two minutes after loading before its check counts.
 
+  `return "home"` instead goes back to `$STREAM_HOME_URL`, for a page that reloading would only
+  show again. The case this exists for: a sign-in gateway that loses track of where it was meant to
+  send the browser after a login, and leaves it on the gateway's own landing page.
+
 Retries wait 10 s, 30 s, 60 s, 120 s, then every 5 min, and start over once the page loads and
-passes its check. No reload happens within a minute of any keyboard or pointer input, so a viewer
+passes its check. Going home counts as a retry like any reload. No reload happens within a minute of any keyboard or pointer input, so a viewer
 is never interrupted. A check that throws is logged and otherwise ignored rather than treated as
 "stuck", so a broken check cannot reload the page forever. If the check cannot run at all twice
 in a row — the page's process crashed — that counts as stuck.

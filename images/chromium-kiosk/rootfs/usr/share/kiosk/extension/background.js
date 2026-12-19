@@ -1,5 +1,7 @@
 // Reload the kiosk page when it failed to load, or when the deployment's health check says it is
 // stuck — so an unattended wall display recovers by itself instead of showing an error forever.
+// The check can also ask to go back to the start page instead, for a page that a reload would only
+// show again.
 //
 // config.json and check.js are written next to this file by build-kiosk-extension at every browser
 // start, from the container's environment. See the README's "Automatic recovery" section.
@@ -26,7 +28,11 @@ function log(message) {
 
 // The browser stops this script whenever it is idle and starts it again on the next event, so
 // anything that must survive between events lives in session storage, not in variables.
-const DEFAULT_STATE = { failures: 0, checkErrors: 0, lastActivity: 0, loadedAt: 0, tabId: null };
+// `action` is what the pending "reload" alarm will do when it fires: "reload" the page, or go
+// "home" to the start page.
+const DEFAULT_STATE = {
+  failures: 0, checkErrors: 0, lastActivity: 0, loadedAt: 0, tabId: null, action: "reload",
+};
 
 async function state() {
   const { state } = await chrome.storage.session.get("state");
@@ -45,12 +51,12 @@ function statusMatches(status, patterns) {
   return patterns.some((p) => p.length === 3 && [...p].every((c, i) => c === "x" || c === code[i]));
 }
 
-async function scheduleReload(tabId, reason) {
+async function scheduleReload(tabId, reason, action = "reload") {
   if (await chrome.alarms.get("reload")) return;
   const s = await state();
   const delay = RETRY_DELAYS[Math.min(s.failures, RETRY_DELAYS.length - 1)];
-  await update({ failures: s.failures + 1, tabId });
-  log(`${reason}; reloading in ${delay}s`);
+  await update({ failures: s.failures + 1, tabId, action });
+  log(`${reason}; ${action === "home" ? "going to the start page" : "reloading"} in ${delay}s`);
   await chrome.alarms.create("reload", { when: Date.now() + delay * 1000 });
 }
 
@@ -64,8 +70,15 @@ async function reload() {
   }
   const tabId = s.tabId ?? (await currentTabId());
   if (tabId == null) return;
-  log("reloading");
-  await chrome.tabs.reload(tabId).catch((e) => log(`reload failed: ${e.message}`));
+  if (s.action === "home") {
+    const { homeUrl } = await config;
+    log(`going to the start page, ${homeUrl}`);
+    await chrome.tabs.update(tabId, { url: homeUrl })
+      .catch((e) => log(`going to the start page failed: ${e.message}`));
+  } else {
+    log("reloading");
+    await chrome.tabs.reload(tabId).catch((e) => log(`reload failed: ${e.message}`));
+  }
 }
 
 async function currentTabId() {
@@ -105,6 +118,9 @@ async function runHealthCheck() {
   } else if (outcome === true) {
     await update({ checkErrors: 0 });
     await scheduleReload(tabId, "health check reports the page is stuck");
+  } else if (outcome === "home") {
+    await update({ checkErrors: 0 });
+    await scheduleReload(tabId, "health check reports a page a reload cannot fix", "home");
   } else {
     await update({ failures: 0, checkErrors: 0 });
   }

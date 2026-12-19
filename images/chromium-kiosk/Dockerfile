@@ -135,8 +135,9 @@ ENV XDG_RUNTIME_DIR=/run/user/10000 \
     # Network failures, where no status arrives at all, are retried too. Empty turns both off.
     KIOSK_RELOAD_ON_STATUS="4xx 5xx" \
     # Path to a JavaScript file that runs inside the page every KIOSK_HEALTH_CHECK_SECONDS (30 at
-    # the least) and returns true when the page is stuck and should be reloaded. Empty means no
-    # check. What "stuck" means depends on the page, so the deployment supplies it.
+    # the least) and returns true when the page is stuck and should be reloaded, or "home" when it
+    # should go back to STREAM_HOME_URL instead. Empty means no check. What "stuck" means depends
+    # on the page, so the deployment supplies it.
     KIOSK_HEALTH_CHECK_FILE= \
     KIOSK_HEALTH_CHECK_SECONDS=60 \
     # The app name Moonlight clients see and launch by. Re-asserted by kiosk-seed on every start,
