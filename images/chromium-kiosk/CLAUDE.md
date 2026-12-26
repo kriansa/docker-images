@@ -46,6 +46,14 @@ code only from its own files, never from a string, which is why `build-kiosk-ext
 deployment's check into `check.js`. Editing the mounted file changes nothing until the browser
 restarts and the extension is rebuilt. Also remember the two-minute grace after every load.
 
+**A change to `background.js` ships in a new image, and the kiosk behaves as before.** Chromium is
+running the copy it saved in the profile when it first loaded the extension. `chromium-loop` deletes
+`/data/chromium/Default/Service Worker` before every start to prevent this; do not remove that step,
+and do not swap it for a version bump in `manifest.json`, which was tested and changes nothing. The
+files on disk look right while this happens, so comparing them proves nothing. Compare the line
+number that ends each `kiosk-recovery:` log line, `background.js (26)`, with the line `console.error`
+is on in the source.
+
 **A reload storm, or the opposite, reloads that never come.** Do not replace the alarms in
 `background.js` with timers. Chromium stops an extension's background script whenever it is idle,
 which discards timers and variables alike; only alarms and `chrome.storage.session` survive that.

@@ -76,6 +76,9 @@ podman logs <container> 2>&1 | grep kiosk-recovery
 
 The extension is assembled under `$XDG_RUNTIME_DIR` by `build-kiosk-extension` each time the
 browser starts, so a changed check takes effect on the next browser start (or container restart).
+The extension's own code needs one more step to do the same. Chromium keeps a copy of its background
+script in the browser profile and goes on running that copy after the image has moved on, so
+`chromium-loop` deletes the copy (`Default/Service Worker` in the profile) before every start.
 
 ## Lockdown
 

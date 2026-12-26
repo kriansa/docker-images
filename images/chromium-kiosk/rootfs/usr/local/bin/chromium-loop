@@ -25,6 +25,15 @@ while true; do
   # so whenever it gets here no other copy can be running, and the files can only be stale.
   rm -f "$PROFILE/SingletonLock" "$PROFILE/SingletonSocket" "$PROFILE/SingletonCookie"
 
+  # Chromium copies an extension's background script into the profile the first time it loads the
+  # extension, and from then on runs that copy without comparing it to the file it came from. The
+  # profile is on a volume and outlives the image, so without this a new image keeps running the old
+  # image's recovery code, and nothing says so. Raising the version in manifest.json does not make
+  # Chromium take the new script; deleting its copy does. The folder also holds the background
+  # scripts of websites, which they register again when they load. Logins and page settings are
+  # stored elsewhere in the profile and are not touched.
+  rm -rf "$PROFILE/Default/Service Worker"
+
   # Rebuilt on every start so it always matches the current environment. If it cannot be built the
   # browser still starts, just without automatic recovery: a kiosk without it is better than none.
   extension=$(build-kiosk-extension) || extension=
